@@ -1,0 +1,13 @@
+rootProject.name = "aniyomi-custom-repo"
+
+include(":stubs-anime")
+include(":stubs-manga")
+
+def generatedDir = new File(rootDir, "generated")
+if (generatedDir.exists()) {
+    generatedDir.eachDir { subDir ->
+        if (new File(subDir, "build.gradle").exists()) {
+            include(":generated:${subDir.name}")
+        }
+    }
+}

@@ -1,0 +1,50 @@
+name: Add Website to Aniyomi Repo
+description: Paste a website link to automatically compile and publish an Aniyomi extension
+title: "[ADD-SITE] "
+labels: ["add-site"]
+body:
+  - type: input
+    id: site_url
+    attributes:
+      label: Website Link (Base URL)
+      description: Paste the website URL (e.g. https://example.com)
+      placeholder: "https://example.com"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: site_type
+    attributes:
+      label: Media Type
+      options:
+        - anime
+        - manga
+      default: 0
+    validations:
+      required: true
+
+  - type: input
+    id: site_name
+    attributes:
+      label: Display Name in Aniyomi (Optional)
+      description: Leave blank to auto-name from the website domain
+      placeholder: "My Site"
+    validations:
+      required: false
+
+  - type: dropdown
+    id: preset
+    attributes:
+      label: Website Engine Preset
+      options:
+        - auto
+        - madara
+        - mangathemesia
+        - wordpress_video
+        - rss_video
+        - rss_images
+        - directory
+        - custom
+      default: 0
+    validations:
+      required: true

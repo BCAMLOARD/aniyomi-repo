@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BCAMLOARD • Aniyomi Custom Repo Builder</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div class="container">
+    <header class="hero">
+      <div class="hero-badge">Aniyomi Custom Extension Repository</div>
+      <h1>BCAMLOARD Repo Manager</h1>
+      <p class="subtitle">
+        Paste any compatible Anime or Manhwa/Manga website link below to compile a signed Aniyomi extension and publish it directly to your repository URLs.
+      </p>
+      <div id="statusBanner" class="status-banner hidden" role="status"></div>
+    </header>
+
+    <!-- Step 1: Copy Repo URLs into Aniyomi -->
+    <section class="card">
+      <div class="card-header">
+        <h2>1. Your Aniyomi Repository Links</h2>
+        <span id="buildBadge" class="pill pill-neutral">Ready</span>
+      </div>
+      <p class="hint">
+        Add these two URLs inside Aniyomi <strong>once</strong> under
+        <code>More → Settings → Browse → Anime / Manga extension repos</code>.
+      </p>
+
+      <div class="repo-url-grid">
+        <div class="repo-box anime-box">
+          <div class="repo-label">
+            <span class="tag tag-anime">ANIME</span>
+            <span>Anime Extension Repo URL</span>
+          </div>
+          <div class="url-row">
+            <input id="animeRepoUrl" type="text" readonly value="https://bcamloard.github.io/aniyomi-repo/anime/index.min.json" />
+            <button type="button" class="btn btn-secondary" data-copy="animeRepoUrl">Copy</button>
+          </div>
+        </div>
+
+        <div class="repo-box manga-box">
+          <div class="repo-label">
+            <span class="tag tag-manga">MANHWA / MANGA</span>
+            <span>Manga Extension Repo URL</span>
+          </div>
+          <div class="url-row">
+            <input id="mangaRepoUrl" type="text" readonly value="https://bcamloard.github.io/aniyomi-repo/manga/index.min.json" />
+            <button type="button" class="btn btn-secondary" data-copy="mangaRepoUrl">Copy</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Step 2: Paste Website Link -->
+    <section class="card">
+      <div class="card-header">
+        <h2>2. Add or Update a Website Link</h2>
+      </div>
+
+      <form id="addSiteForm" autocomplete="off">
+        <div class="form-grid">
+          <div class="field full">
+            <label for="siteUrl">Website Link (Base URL)</label>
+            <input id="siteUrl" type="url" required placeholder="https://example-site.com" />
+          </div>
+
+          <div class="field">
+            <label for="siteType">Media Type</label>
+            <select id="siteType">
+              <option value="anime">Anime (Video Streaming)</option>
+              <option value="manga">Manhwa / Manga (Image Reader)</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label for="siteName">Display Name in Aniyomi</label>
+            <input id="siteName" type="text" placeholder="Auto-filled from URL" />
+          </div>
+
+          <div class="field">
+            <label for="sitePreset">Website Engine Preset</label>
+            <select id="sitePreset"></select>
+          </div>
+
+          <div class="field split-2">
+            <div>
+              <label for="siteLang">Language</label>
+              <select id="siteLang">
+                <option value="en">English (en)</option>
+                <option value="all">Multi-Language (all)</option>
+                <option value="ja">Japanese (ja)</option>
+                <option value="ko">Korean (ko)</option>
+                <option value="zh">Chinese (zh)</option>
+                <option value="hi">Hindi (hi)</option>
+              </select>
+            </div>
+            <div>
+              <label for="siteNsfw">Content Rating</label>
+              <select id="siteNsfw">
+                <option value="0">Safe</option>
+                <option value="1">18+ / NSFW</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <details class="advanced-box">
+          <summary>Advanced URL Paths &amp; Custom CSS Selectors (Optional)</summary>
+          <p class="hint">
+            Leave blank to use automatic preset rules. You can also edit all of these later right inside Aniyomi's extension ⚙️ settings!
+          </p>
+          <div class="form-grid">
+            <div class="field">
+              <label for="popularPath">Popular Path (use <code>{page}</code>)</label>
+              <input id="popularPath" type="text" placeholder="/manga/page/{page}/" />
+            </div>
+            <div class="field">
+              <label for="latestPath">Latest Path (use <code>{page}</code>)</label>
+              <input id="latestPath" type="text" placeholder="/manga/page/{page}/?m_orderby=latest" />
+            </div>
+            <div class="field full">
+              <label for="searchPath">Search Path (use <code>{query}</code> &amp; <code>{page}</code>)</label>
+              <input id="searchPath" type="text" placeholder="/?s={query}&paged={page}" />
+            </div>
+            <div class="field">
+              <label for="itemSelector">Catalog Card CSS Selector</label>
+              <input id="itemSelector" type="text" placeholder="e.g. .page-item-detail or .bs .bsx" />
+            </div>
+            <div class="field">
+              <label for="listSelector" id="listSelectorLabel">Episode Link CSS Selector</label>
+              <input id="listSelector" type="text" placeholder="e.g. .eplister li a or .wp-manga-chapter a" />
+            </div>
+            <div class="field full">
+              <label for="mediaSelector" id="mediaSelectorLabel">Video / Iframe CSS Selector</label>
+              <input id="mediaSelector" type="text" placeholder="e.g. video source, iframe[src] or .reading-content img" />
+            </div>
+          </div>
+        </details>
+
+        <div class="actions-row">
+          <button type="submit" class="btn btn-primary" id="saveApiBtn">
+            Add Website &amp; Build Repo
+          </button>
+          <button type="button" class="btn btn-outline" id="copyJsonBtn">
+            Copy Updated sites.json
+          </button>
+          <a id="issueSubmitLink" class="btn btn-outline" href="#" target="_blank" rel="noopener">
+            Submit via GitHub Issue (No Token)
+          </a>
+        </div>
+      </form>
+    </section>
+
+    <!-- GitHub Repo Connection Settings -->
+    <section class="card">
+      <details id="ghSettingsDetails">
+        <summary class="settings-summary">
+          <span>GitHub Auto-Build Connection Settings (<code>BCAMLOARD/aniyomi-repo</code>)</span>
+          <span id="tokenStateBadge" class="pill pill-neutral">Token Optional</span>
+        </summary>
+        <p class="hint">
+          To enable 1-click instant saving &amp; APK building from this page, enter a GitHub Fine-Grained Personal Access Token with
+          <strong>Contents: Read &amp; write</strong> permission on your repository. Your token is stored only in your browser's local storage.
+        </p>
+        <div class="form-grid">
+          <div class="field">
+            <label for="ghOwner">GitHub Org / Owner</label>
+            <input id="ghOwner" type="text" value="BCAMLOARD" />
+          </div>
+          <div class="field">
+            <label for="ghRepo">Repository Name</label>
+            <input id="ghRepo" type="text" value="aniyomi-repo" />
+          </div>
+          <div class="field full">
+            <label for="ghToken">GitHub Personal Access Token (stored locally in browser)</label>
+            <div class="url-row">
+              <input id="ghToken" type="password" placeholder="github_pat_..." />
+              <button type="button" class="btn btn-secondary" id="saveGhConfigBtn">Save Settings</button>
+            </div>
+          </div>
+        </div>
+      </details>
+    </section>
+
+    <!-- Step 3: Current Sites -->
+    <section class="card">
+      <div class="card-header">
+        <h2>3. Websites in Your Repository (<span id="siteCount">0</span>)</h2>
+        <button type="button" class="btn btn-small" id="refreshSitesBtn">Refresh</button>
+      </div>
+      <div id="sitesList" class="sites-list"></div>
+    </section>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

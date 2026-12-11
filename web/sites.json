@@ -1,0 +1,49 @@
+{
+  "repoMeta": {
+    "owner": "BCAMLOARD",
+    "repo": "aniyomi-repo",
+    "animeRepoName": "BCAMLOARD Custom Anime Repo",
+    "mangaRepoName": "BCAMLOARD Custom Manga & Manhwa Repo",
+    "shortName": "BCAMLOARD"
+  },
+  "sites": [
+    {
+      "id": "customanimehub",
+      "name": "Custom Anime Website",
+      "type": "anime",
+      "baseUrl": "https://archive.org",
+      "lang": "en",
+      "versionCode": 1,
+      "nsfw": 0,
+      "preset": "auto",
+      "popularPath": "/details/animationandcartoons?page={page}",
+      "latestPath": "/details/animationandcartoons?sort=-publicdate&page={page}",
+      "searchPath": "/search?query={query}&page={page}",
+      "itemSelector": "",
+      "titleSelector": "",
+      "thumbSelector": "",
+      "episodeSelector": "",
+      "videoSelector": "",
+      "nextPageSelector": ""
+    },
+    {
+      "id": "custommangahub",
+      "name": "Custom Manhwa & Manga Website",
+      "type": "manga",
+      "baseUrl": "https://xkcd.com",
+      "lang": "en",
+      "versionCode": 1,
+      "nsfw": 0,
+      "preset": "auto",
+      "popularPath": "/",
+      "latestPath": "/",
+      "searchPath": "/?s={query}",
+      "itemSelector": "",
+      "titleSelector": "",
+      "thumbSelector": "",
+      "chapterSelector": "",
+      "pageSelector": "",
+      "nextPageSelector": ""
+    }
+  ]
+}

@@ -1,0 +1,32 @@
+plugins {
+    id 'com.android.library'
+    id 'kotlin-android'
+}
+
+android {
+    namespace 'eu.kanade.tachiyomi.extensions.stubs'
+    compileSdk rootProject.ext.compile_sdk
+
+    defaultConfig {
+        minSdk rootProject.ext.min_sdk
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+
+    kotlinOptions {
+        jvmTarget = '1.8'
+    }
+}
+
+dependencies {
+    api "org.jetbrains.kotlin:kotlin-stdlib-jdk8:${rootProject.ext.kotlin_version}"
+    api 'org.jetbrains.kotlinx:kotlinx-coroutines-core:1.8.1'
+    api 'org.jetbrains.kotlinx:kotlinx-serialization-json:1.6.3'
+    api 'com.squareup.okhttp3:okhttp:5.0.0-alpha.14'
+    api 'org.jsoup:jsoup:1.18.3'
+    api 'io.reactivex:rxjava:1.3.8'
+    api 'uy.kohesive.injekt:injekt-core:1.16.1'
+}

@@ -1,0 +1,583 @@
+package __PACKAGE_NAME__
+
+import android.app.Application
+import android.content.SharedPreferences
+import androidx.preference.EditTextPreference
+import androidx.preference.ListPreference
+import androidx.preference.PreferenceScreen
+import eu.kanade.tachiyomi.network.GET
+import eu.kanade.tachiyomi.network.POST
+import eu.kanade.tachiyomi.source.ConfigurableSource
+import eu.kanade.tachiyomi.source.model.FilterList
+import eu.kanade.tachiyomi.source.model.MangasPage
+import eu.kanade.tachiyomi.source.model.Page
+import eu.kanade.tachiyomi.source.model.SChapter
+import eu.kanade.tachiyomi.source.model.SManga
+import eu.kanade.tachiyomi.source.online.HttpSource
+import eu.kanade.tachiyomi.util.asJsoup
+import okhttp3.FormBody
+import okhttp3.Headers
+import okhttp3.Request
+import okhttp3.Response
+import org.jsoup.Jsoup
+import org.jsoup.nodes.Document
+import org.jsoup.nodes.Element
+import org.jsoup.parser.Parser
+import uy.kohesive.injekt.Injekt
+import uy.kohesive.injekt.api.get
+import java.net.URI
+import java.net.URLEncoder
+
+class __CLASS_NAME__ : ConfigurableSource, HttpSource() {
+
+    override val name: String = "__SITE_NAME__"
+    override val lang: String = "__LANG__"
+    override val supportsLatest: Boolean = true
+
+    private val preferences: SharedPreferences by lazy {
+        Injekt.get<Application>().getSharedPreferences("source_$id", 0x0000)
+    }
+
+    override val baseUrl: String
+        get() = runCatching {
+            preferences.getString(PREF_BASE_URL, DEFAULT_BASE_URL)
+                ?.trim()
+                ?.trimEnd('/')
+                ?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+        }.getOrNull() ?: DEFAULT_BASE_URL
+
+    private val preset: String
+        get() = preferences.getString(PREF_PRESET, DEFAULT_PRESET)?.ifBlank { DEFAULT_PRESET } ?: DEFAULT_PRESET
+
+    private val popularPath: String
+        get() = preferences.getString(PREF_POPULAR_PATH, DEFAULT_POPULAR_PATH).orEmpty().ifBlank { DEFAULT_POPULAR_PATH }
+
+    private val latestPath: String
+        get() = preferences.getString(PREF_LATEST_PATH, DEFAULT_LATEST_PATH).orEmpty().ifBlank { DEFAULT_LATEST_PATH }
+
+    private val searchPath: String
+        get() = preferences.getString(PREF_SEARCH_PATH, DEFAULT_SEARCH_PATH).orEmpty().ifBlank { DEFAULT_SEARCH_PATH }
+
+    private val itemSelectorPref: String
+        get() = preferences.getString(PREF_ITEM_SELECTOR, DEFAULT_ITEM_SELECTOR).orEmpty()
+
+    private val titleSelectorPref: String
+        get() = preferences.getString(PREF_TITLE_SELECTOR, DEFAULT_TITLE_SELECTOR).orEmpty()
+
+    private val thumbSelectorPref: String
+        get() = preferences.getString(PREF_THUMB_SELECTOR, DEFAULT_THUMB_SELECTOR).orEmpty()
+
+    private val chapterSelectorPref: String
+        get() = preferences.getString(PREF_CHAPTER_SELECTOR, DEFAULT_CHAPTER_SELECTOR).orEmpty()
+
+    private val pageSelectorPref: String
+        get() = preferences.getString(PREF_PAGE_SELECTOR, DEFAULT_PAGE_SELECTOR).orEmpty()
+
+    private val nextPageSelectorPref: String
+        get() = preferences.getString(PREF_NEXT_SELECTOR, DEFAULT_NEXT_SELECTOR).orEmpty()
+
+    override fun headersBuilder(): Headers.Builder = super.headersBuilder().apply {
+        add("Referer", "$baseUrl/")
+        val customUa = runCatching { preferences.getString(PREF_USER_AGENT, "") }.getOrNull().orEmpty().trim()
+        if (customUa.isNotEmpty()) {
+            set("User-Agent", customUa)
+        }
+    }
+
+    private fun buildEndpointUrl(template: String, page: Int, query: String = ""): String {
+        val encodedQuery = URLEncoder.encode(query, "UTF-8")
+        val path = template
+            .replace("{page}", page.toString())
+            .replace("{query}", encodedQuery)
+            .trim()
+        return resolveFullUrl(path)
+    }
+
+    private fun resolveFullUrl(urlOrPath: String): String {
+        val trimmed = urlOrPath.trim()
+        if (trimmed.isEmpty() || trimmed == "/") return baseUrl
+        if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) return trimmed
+        if (trimmed.startsWith("//")) {
+            val scheme = baseUrl.substringBefore("://", "https")
+            return "$scheme:$trimmed"
+        }
+        return if (trimmed.startsWith("/")) "$baseUrl$trimmed" else "$baseUrl/$trimmed"
+    }
+
+    private fun normalizeStoredUrl(rawUrl: String): String {
+        val full = rawUrl.trim()
+        if (full.isEmpty()) return "/"
+        if (full.startsWith(baseUrl)) {
+            val rel = full.removePrefix(baseUrl)
+            return if (rel.startsWith("/")) rel else "/$rel"
+        }
+        return runCatching {
+            val uri = URI(full)
+            val baseUri = URI(baseUrl)
+            if (uri.host != null && uri.host.equals(baseUri.host, ignoreCase = true)) {
+                val p = if (uri.rawPath.isNullOrEmpty()) "/" else uri.rawPath
+                val q = uri.rawQuery?.let { "?$it" }.orEmpty()
+                "$p$q"
+            } else {
+                full
+            }
+        }.getOrDefault(full)
+    }
+
+    private fun extractImgUrl(el: Element?): String? {
+        if (el == null) return null
+        val img = if (el.tagName().equals("img", ignoreCase = true)) el else el.selectFirst("img")
+        if (img != null) {
+            val attrs = listOf("data-src", "data-lazy-src", "data-original", "data-cfsrc", "data-url", "src")
+            for (attr in attrs) {
+                val raw = img.attr(attr).trim()
+                if (raw.isNotEmpty() && !raw.startsWith("data:")) {
+                    val abs = img.absUrl(attr).trim()
+                    return if (abs.startsWith("http")) abs else resolveFullUrl(raw)
+                }
+            }
+            val srcset = img.attr("srcset").substringBefore(",").trim().substringBefore(" ").trim()
+            if (srcset.isNotEmpty()) return resolveFullUrl(srcset)
+        }
+        val style = el.attr("style")
+        val bgMatch = BG_URL_REGEX.find(style)?.groupValues?.getOrNull(1)?.trim()
+        if (!bgMatch.isNullOrEmpty()) return resolveFullUrl(bgMatch)
+        return null
+    }
+
+    // ============================== Popular / Latest / Search ==============================
+
+    override fun popularMangaRequest(page: Int): Request =
+        GET(buildEndpointUrl(popularPath, page), headers)
+
+    override fun latestUpdatesRequest(page: Int): Request =
+        GET(buildEndpointUrl(latestPath, page), headers)
+
+    override fun searchMangaRequest(page: Int, query: String, filters: FilterList): Request =
+        GET(buildEndpointUrl(searchPath, page, query), headers)
+
+    override fun popularMangaParse(response: Response): MangasPage = parseCatalogResponse(response)
+
+    override fun latestUpdatesParse(response: Response): MangasPage = parseCatalogResponse(response)
+
+    override fun searchMangaParse(response: Response): MangasPage = parseCatalogResponse(response)
+
+    private fun parseCatalogResponse(response: Response): MangasPage {
+        val bodyStr = response.body.string()
+        val requestUrl = response.request.url.toString()
+        val contentType = response.header("Content-Type").orEmpty()
+
+        val looksXml = preset == "rss_images" ||
+            contentType.contains("xml", ignoreCase = true) ||
+            bodyStr.trimStart().startsWith("<?xml", ignoreCase = true) ||
+            bodyStr.trimStart().startsWith("<rss", ignoreCase = true) ||
+            bodyStr.trimStart().startsWith("<feed", ignoreCase = true)
+
+        if (looksXml) {
+            val xmlDoc = Jsoup.parse(bodyStr, requestUrl, Parser.xmlParser())
+            val entries = xmlDoc.select("item, entry")
+            val list = entries.mapNotNull { item ->
+                val title = item.selectFirst("title")?.text()?.trim().orEmpty()
+                val link = item.selectFirst("link[rel=subsection], link[rel=alternate], link")?.let {
+                    it.attr("href").ifBlank { it.text().trim() }
+                }?.ifBlank { null } ?: return@mapNotNull null
+                val thumb = item.selectFirst("link[rel*=image], link[type^=image], media\\:thumbnail")?.let {
+                    it.attr("href").ifBlank { it.attr("url") }
+                }
+                SManga.create().apply {
+                    this.title = title.ifBlank { link.substringAfterLast('/') }
+                    this.url = normalizeStoredUrl(resolveFullUrl(link))
+                    this.thumbnail_url = thumb?.takeIf { it.isNotBlank() }?.let { resolveFullUrl(it) }
+                }
+            }
+            return MangasPage(list, false)
+        }
+
+        val doc = Jsoup.parse(bodyStr, requestUrl)
+        val selectorCandidates = buildList {
+            if (itemSelectorPref.isNotBlank()) add(itemSelectorPref)
+            when (preset) {
+                "madara" -> {
+                    add("div.page-item-detail, div.c-tabs-item__content, .manga__item, .row.c-tabs-item__content")
+                }
+                "mangathemesia" -> {
+                    add(".utao .uta .imgu, .listupd .bs .bsx, .bs .bsx, .listo .bs")
+                }
+                else -> {
+                    add("div.page-item-detail, div.c-tabs-item__content, .listupd .bs .bsx, .bs .bsx, .manga-item, .comic-item, .unit-item, .series-box, article")
+                }
+            }
+        }
+
+        var elements = org.jsoup.select.Elements()
+        for (sel in selectorCandidates) {
+            val found = runCatching { doc.select(sel) }.getOrNull()
+            if (!found.isNullOrEmpty()) {
+                elements = found
+                break
+            }
+        }
+
+        val seenUrls = HashSet<String>()
+        val mangas = elements.mapNotNull { el ->
+            val anchor = if (el.tagName().equals("a", ignoreCase = true)) {
+                el
+            } else {
+                (if (titleSelectorPref.isNotBlank()) el.selectFirst("$titleSelectorPref a, a$titleSelectorPref") else null)
+                    ?: el.selectFirst(".post-title a, h3 a, h4 a, .tt a, a[title], a[href]")
+            } ?: return@mapNotNull null
+
+            val fullLink = anchor.absUrl("href").ifBlank { resolveFullUrl(anchor.attr("href")) }
+            if (fullLink.isBlank() || fullLink.startsWith("javascript:")) return@mapNotNull null
+            val storedUrl = normalizeStoredUrl(fullLink)
+            if (!seenUrls.add(storedUrl)) return@mapNotNull null
+
+            val titleText = (if (titleSelectorPref.isNotBlank()) el.selectFirst(titleSelectorPref)?.text() else null)
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+                ?: el.selectFirst(".post-title, .tt, .title, .manga-title, h2, h3, h4")?.text()?.trim()?.takeIf { it.isNotEmpty() }
+                ?: anchor.attr("title").trim().takeIf { it.isNotEmpty() }
+                ?: anchor.text().trim().takeIf { it.isNotEmpty() }
+                ?: return@mapNotNull null
+
+            val thumbEl = if (thumbSelectorPref.isNotBlank()) el.selectFirst(thumbSelectorPref) else el
+            val thumb = extractImgUrl(thumbEl) ?: extractImgUrl(el)
+
+            SManga.create().apply {
+                this.title = titleText
+                this.url = storedUrl
+                this.thumbnail_url = thumb
+            }
+        }
+
+        val nextSel = nextPageSelectorPref.ifBlank {
+            "a.nextpostslink, a.next, a[rel=next], .nav-previous a, .hpage a.r, .pagination .next a, li.next a"
+        }
+        val hasNext = runCatching { doc.selectFirst(nextSel) != null }.getOrDefault(false)
+
+        return MangasPage(mangas, hasNext && mangas.isNotEmpty())
+    }
+
+    // ============================== Details ==============================
+
+    override fun mangaDetailsRequest(manga: SManga): Request =
+        GET(resolveFullUrl(manga.url), headers)
+
+    override fun getMangaUrl(manga: SManga): String = resolveFullUrl(manga.url)
+
+    override fun mangaDetailsParse(response: Response): SManga {
+        val doc = response.asJsoup()
+        return SManga.create().apply {
+            val parsedTitle = doc.selectFirst(".post-title h1, h1.entry-title, .tsinfo h1, h1")?.text()?.trim()
+                ?: doc.selectFirst("meta[property=og:title]")?.attr("content")?.trim()
+            if (!parsedTitle.isNullOrEmpty()) {
+                title = parsedTitle
+            }
+            author = doc.selectFirst(".author-content a, .fmed:contains(Author) span, [itemprop=author]")?.text()?.trim()
+            artist = doc.selectFirst(".artist-content a, .fmed:contains(Artist) span")?.text()?.trim()
+            description = doc.selectFirst(
+                ".description-summary .summary__content, .summary__content, .entry-content[itemprop=description], .desc, .synopsis, [itemprop=description]",
+            )?.text()?.trim()
+                ?: doc.selectFirst("meta[property=og:description], meta[name=description]")?.attr("content")?.trim()
+            genre = doc.select(".genres-content a, .mgen a, .seriestugenre a, .genres a, a[href*=genre]")
+                .map { it.text().trim() }
+                .filter { it.isNotEmpty() }
+                .distinct()
+                .joinToString(", ")
+                .ifEmpty { null }
+            thumbnail_url = extractImgUrl(doc.selectFirst(".summary_image, .thumb, .poster, .series-thumb"))
+                ?: doc.selectFirst("meta[property=og:image]")?.attr("content")?.trim()?.takeIf { it.startsWith("http") }
+
+            val statusText = doc.select(".post-status, .tsinfo .imptdt, .status, .spe").text().lowercase()
+            status = when {
+                "ongoing" in statusText || "publishing" in statusText -> SManga.ONGOING
+                "completed" in statusText || "finished" in statusText -> SManga.COMPLETED
+                "hiatus" in statusText -> SManga.ON_HIATUS
+                "cancelled" in statusText || "dropped" in statusText -> SManga.CANCELLED
+                else -> SManga.UNKNOWN
+            }
+            initialized = true
+        }
+    }
+
+    // ============================== Chapters ==============================
+
+    override fun chapterListRequest(manga: SManga): Request =
+        GET(resolveFullUrl(manga.url), headers)
+
+    override fun getChapterUrl(chapter: SChapter): String = resolveFullUrl(chapter.url)
+
+    override fun chapterListParse(response: Response): List<SChapter> {
+        val pageUrl = response.request.url.toString()
+        val bodyStr = response.body.string()
+
+        if (bodyStr.trimStart().startsWith("<?xml", ignoreCase = true) ||
+            bodyStr.trimStart().startsWith("<rss", ignoreCase = true) ||
+            bodyStr.trimStart().startsWith("<feed", ignoreCase = true)
+        ) {
+            val xmlDoc = Jsoup.parse(bodyStr, pageUrl, Parser.xmlParser())
+            val items = xmlDoc.select("item, entry")
+            return items.mapIndexedNotNull { idx, item ->
+                val link = item.selectFirst("link")?.let { it.attr("href").ifBlank { it.text().trim() } }
+                    ?.ifBlank { null } ?: return@mapIndexedNotNull null
+                val chTitle = item.selectFirst("title")?.text()?.trim().orEmpty().ifBlank { "Chapter ${items.size - idx}" }
+                SChapter.create().apply {
+                    name = chTitle
+                    url = normalizeStoredUrl(resolveFullUrl(link))
+                    chapter_number = extractChapterNumber(chTitle) ?: (items.size - idx).toFloat()
+                }
+            }
+        }
+
+        var doc = Jsoup.parse(bodyStr, pageUrl)
+        var chapters = parseChaptersFromDoc(doc)
+
+        // Madara AJAX chapter-list fallback (POST <mangaUrl>/ajax/chapters/)
+        if (chapters.isEmpty() && (preset == "auto" || preset == "madara")) {
+            val ajaxHolder = doc.selectFirst("#manga-chapters-holder[data-id]")
+            if (ajaxHolder != null || doc.selectFirst(".wp-manga") != null) {
+                val cleanUrl = pageUrl.trimEnd('/') + "/ajax/chapters/"
+                val ajaxHeaders = headersBuilder()
+                    .add("X-Requested-With", "XMLHttpRequest")
+                    .set("Referer", pageUrl)
+                    .build()
+                runCatching {
+                    client.newCall(POST(cleanUrl, ajaxHeaders, FormBody.Builder().build())).execute().use { ajaxResp ->
+                        if (ajaxResp.isSuccessful) {
+                            val ajaxDoc = Jsoup.parse(ajaxResp.body.string(), pageUrl)
+                            chapters = parseChaptersFromDoc(ajaxDoc)
+                        }
+                    }
+                }
+            }
+        }
+
+        if (chapters.isNotEmpty()) {
+            return chapters
+        }
+
+        // Single-chapter fallback so direct comic pages remain readable
+        return listOf(
+            SChapter.create().apply {
+                name = doc.selectFirst("h1")?.text()?.trim().orEmpty().ifBlank { "Chapter 1" }
+                url = normalizeStoredUrl(pageUrl)
+                chapter_number = 1f
+            },
+        )
+    }
+
+    private fun parseChaptersFromDoc(doc: Document): List<SChapter> {
+        val selectors = buildList {
+            if (chapterSelectorPref.isNotBlank()) add(chapterSelectorPref)
+            when (preset) {
+                "madara" -> add("li.wp-manga-chapter a, .wp-manga-chapter a")
+                "mangathemesia" -> add("#chapterlist li .eph-num a, #chapterlist li a, .bxcl ul li a")
+                else -> add("li.wp-manga-chapter a, #chapterlist li .eph-num a, #chapterlist li a, .chapter-list a, ul.chapters li a, a[href*=chapter], a[href*=ch-]")
+            }
+        }
+
+        var elements = org.jsoup.select.Elements()
+        for (sel in selectors) {
+            val found = runCatching { doc.select(sel) }.getOrNull()
+            if (!found.isNullOrEmpty()) {
+                elements = found
+                break
+            }
+        }
+
+        val seen = HashSet<String>()
+        return elements.mapNotNull { el ->
+            val a = if (el.tagName().equals("a", ignoreCase = true)) el else el.selectFirst("a[href]") ?: return@mapNotNull null
+            val full = a.absUrl("href").ifBlank { resolveFullUrl(a.attr("href")) }
+            if (full.isBlank() || full.startsWith("javascript:") || full.endsWith("#")) return@mapNotNull null
+            val stored = normalizeStoredUrl(full)
+            if (!seen.add(stored)) return@mapNotNull null
+
+            val chName = el.selectFirst(".chapternum, .chapter-title, .name")?.text()?.trim()?.takeIf { it.isNotEmpty() }
+                ?: a.text().trim().takeIf { it.isNotEmpty() }
+                ?: a.attr("title").trim().takeIf { it.isNotEmpty() }
+                ?: "Chapter"
+
+            SChapter.create().apply {
+                name = chName
+                url = stored
+                chapter_number = extractChapterNumber(chName) ?: -1f
+            }
+        }
+    }
+
+    private fun extractChapterNumber(text: String): Float? {
+        val m = CH_NUM_REGEX.find(text) ?: return null
+        val raw = m.groupValues.getOrNull(1)?.takeIf { it.isNotBlank() }
+            ?: m.groupValues.getOrNull(2)?.takeIf { it.isNotBlank() }
+        return raw?.toFloatOrNull()
+    }
+
+    // ============================== Pages ==============================
+
+    override fun pageListRequest(chapter: SChapter): Request =
+        GET(resolveFullUrl(chapter.url), headers)
+
+    override fun pageListParse(response: Response): List<Page> {
+        val pageUrl = response.request.url.toString()
+        val html = response.body.string()
+        val doc = Jsoup.parse(html, pageUrl)
+
+        val selectors = buildList {
+            if (pageSelectorPref.isNotBlank()) add(pageSelectorPref)
+            when (preset) {
+                "madara" -> add("div.page-break img, div.reading-content img, .wp-manga-chapter-img")
+                "mangathemesia" -> add("div#readerarea img, #readerarea img")
+                else -> add("div.page-break img, div.reading-content img, div#readerarea img, .chapter-content img, .reader-area img, .comic-pages img, article img")
+            }
+        }
+
+        val imageUrls = mutableListOf<String>()
+        val seen = HashSet<String>()
+
+        for (sel in selectors) {
+            val imgs = runCatching { doc.select(sel) }.getOrNull()
+            if (!imgs.isNullOrEmpty()) {
+                for (img in imgs) {
+                    val url = extractImgUrl(img) ?: continue
+                    if (!url.contains("logo", ignoreCase = true) && !url.endsWith(".svg", ignoreCase = true) && seen.add(url)) {
+                        imageUrls.add(url)
+                    }
+                }
+                if (imageUrls.isNotEmpty()) break
+            }
+        }
+
+        // MangaThemesia ts_reader.run({"sources":[{"images":[...]}]}) script fallback
+        if (imageUrls.isEmpty()) {
+            val tsMatch = TS_READER_IMAGES_REGEX.find(html)?.groupValues?.getOrNull(1)
+            if (!tsMatch.isNullOrEmpty()) {
+                JSON_IMAGE_URL_REGEX.findAll(tsMatch.replace("\\/", "/")).forEach { m ->
+                    val u = m.value
+                    if (seen.add(u)) imageUrls.add(u)
+                }
+            }
+        }
+
+        return imageUrls.mapIndexed { index, imgUrl ->
+            Page(index, pageUrl, imgUrl)
+        }
+    }
+
+    override fun imageUrlParse(response: Response): String =
+        throw UnsupportedOperationException("Not used")
+
+    override fun imageRequest(page: Page): Request {
+        val imgHeaders = headersBuilder()
+            .set("Referer", page.url.ifBlank { "$baseUrl/" })
+            .build()
+        return GET(page.imageUrl!!, imgHeaders)
+    }
+
+    // ============================== Preferences ==============================
+
+    override fun setupPreferenceScreen(screen: PreferenceScreen) {
+        EditTextPreference(screen.context).apply {
+            key = PREF_BASE_URL
+            title = "Website Base URL"
+            summary = "Current: $baseUrl (change anytime if domain updates)"
+            setDefaultValue(DEFAULT_BASE_URL)
+        }.also(screen::addPreference)
+
+        ListPreference(screen.context).apply {
+            key = PREF_PRESET
+            title = "Site Engine Preset"
+            entries = arrayOf(
+                "Auto-Detect (Madara / MangaThemesia / HTML)",
+                "WordPress Madara (Manhwa / Webtoon)",
+                "MangaThemesia / MangaStream",
+                "RSS / OPDS Comic Feed",
+                "Custom CSS Selectors",
+            )
+            entryValues = arrayOf("auto", "madara", "mangathemesia", "rss_images", "custom")
+            setDefaultValue(DEFAULT_PRESET)
+            summary = "%s"
+        }.also(screen::addPreference)
+
+        EditTextPreference(screen.context).apply {
+            key = PREF_POPULAR_PATH
+            title = "Popular Page Path"
+            summary = "Use {page} for page number (default: $DEFAULT_POPULAR_PATH)"
+            setDefaultValue(DEFAULT_POPULAR_PATH)
+        }.also(screen::addPreference)
+
+        EditTextPreference(screen.context).apply {
+            key = PREF_LATEST_PATH
+            title = "Latest Updates Page Path"
+            summary = "Use {page} for page number (default: $DEFAULT_LATEST_PATH)"
+            setDefaultValue(DEFAULT_LATEST_PATH)
+        }.also(screen::addPreference)
+
+        EditTextPreference(screen.context).apply {
+            key = PREF_SEARCH_PATH
+            title = "Search URL Path"
+            summary = "Use {query} and {page} (default: $DEFAULT_SEARCH_PATH)"
+            setDefaultValue(DEFAULT_SEARCH_PATH)
+        }.also(screen::addPreference)
+
+        EditTextPreference(screen.context).apply {
+            key = PREF_ITEM_SELECTOR
+            title = "Custom Manga Card CSS Selector (Optional)"
+            summary = "Leave blank for preset auto-detection"
+            setDefaultValue(DEFAULT_ITEM_SELECTOR)
+        }.also(screen::addPreference)
+
+        EditTextPreference(screen.context).apply {
+            key = PREF_CHAPTER_SELECTOR
+            title = "Custom Chapter Link CSS Selector (Optional)"
+            summary = "Leave blank for preset auto-detection"
+            setDefaultValue(DEFAULT_CHAPTER_SELECTOR)
+        }.also(screen::addPreference)
+
+        EditTextPreference(screen.context).apply {
+            key = PREF_PAGE_SELECTOR
+            title = "Custom Reader Image CSS Selector (Optional)"
+            summary = "Leave blank for preset auto-detection"
+            setDefaultValue(DEFAULT_PAGE_SELECTOR)
+        }.also(screen::addPreference)
+
+        EditTextPreference(screen.context).apply {
+            key = PREF_USER_AGENT
+            title = "Custom User-Agent (Optional)"
+            summary = "Leave blank to use Aniyomi's default User-Agent"
+            setDefaultValue("")
+        }.also(screen::addPreference)
+    }
+
+    companion object {
+        private const val DEFAULT_BASE_URL = "__DEFAULT_BASE_URL__"
+        private const val DEFAULT_PRESET = "__PRESET__"
+        private const val DEFAULT_POPULAR_PATH = "__POPULAR_PATH__"
+        private const val DEFAULT_LATEST_PATH = "__LATEST_PATH__"
+        private const val DEFAULT_SEARCH_PATH = "__SEARCH_PATH__"
+        private const val DEFAULT_ITEM_SELECTOR = "__ITEM_SELECTOR__"
+        private const val DEFAULT_TITLE_SELECTOR = "__TITLE_SELECTOR__"
+        private const val DEFAULT_THUMB_SELECTOR = "__THUMB_SELECTOR__"
+        private const val DEFAULT_CHAPTER_SELECTOR = "__CHAPTER_SELECTOR__"
+        private const val DEFAULT_PAGE_SELECTOR = "__PAGE_SELECTOR__"
+        private const val DEFAULT_NEXT_SELECTOR = "__NEXT_PAGE_SELECTOR__"
+
+        private const val PREF_BASE_URL = "pref_base_url"
+        private const val PREF_PRESET = "pref_preset"
+        private const val PREF_POPULAR_PATH = "pref_popular_path"
+        private const val PREF_LATEST_PATH = "pref_latest_path"
+        private const val PREF_SEARCH_PATH = "pref_search_path"
+        private const val PREF_ITEM_SELECTOR = "pref_item_selector"
+        private const val PREF_TITLE_SELECTOR = "pref_title_selector"
+        private const val PREF_THUMB_SELECTOR = "pref_thumb_selector"
+        private const val PREF_CHAPTER_SELECTOR = "pref_chapter_selector"
+        private const val PREF_PAGE_SELECTOR = "pref_page_selector"
+        private const val PREF_NEXT_SELECTOR = "pref_next_selector"
+        private const val PREF_USER_AGENT = "pref_user_agent"
+
+        private val BG_URL_REGEX = Regex("""url\(['"]?([^'")]+)['"]?\)""")
+        private val CH_NUM_REGEX = Regex("""(?:ch(?:apter)?|ep(?:isode)?)\s*(\d+(?:\.\d+)?)|(\d+(?:\.\d+)?)""", RegexOption.IGNORE_CASE)
+        private val TS_READER_IMAGES_REGEX = Regex(""""images"\s*:\s*\[([^\]]+)]""")
+        private val JSON_IMAGE_URL_REGEX = Regex("""https?://[^\s"'\\,\]]+""")
+    }
+}
