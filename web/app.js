@@ -1,4 +1,9 @@
 (function () {
+  // Set your deployed Cloudflare Worker or Oracle VM HTTPS relay URL here so ANY visitor can
+  // paste a website link and build extensions for everyone with ZERO login!
+  // Example: "https://aniyomi-repo-relay.your-subdomain.workers.dev"
+  const DEFAULT_PUBLIC_RELAY_URL = "";
+
   const PRESETS = {
     anime: [
       { value: "auto", label: "Auto-Detect (HTML / WordPress / RSS)" },
@@ -75,6 +80,7 @@
     issueSubmitLink: document.getElementById("issueSubmitLink"),
     ghOwner: document.getElementById("ghOwner"),
     ghRepo: document.getElementById("ghRepo"),
+    relayUrl: document.getElementById("relayUrl"),
     ghToken: document.getElementById("ghToken"),
     saveGhConfigBtn: document.getElementById("saveGhConfigBtn"),
     tokenStateBadge: document.getElementById("tokenStateBadge"),
@@ -112,6 +118,7 @@
   function detectRepoFromLocation() {
     const savedOwner = localStorage.getItem("aniyomi_gh_owner");
     const savedRepo = localStorage.getItem("aniyomi_gh_repo");
+    const savedRelay = localStorage.getItem("aniyomi_relay_url");
     const savedToken = localStorage.getItem("aniyomi_gh_token") || "";
 
     let owner = savedOwner || "BCAMLOARD";
@@ -125,15 +132,29 @@
 
     els.ghOwner.value = owner;
     els.ghRepo.value = repo;
+    els.relayUrl.value = (savedRelay !== null ? savedRelay : DEFAULT_PUBLIC_RELAY_URL).replace(/\/+$/, "");
     els.ghToken.value = savedToken;
     updateTokenBadge();
     updateRepoUrls();
   }
 
+  function activeRelayUrl() {
+    return (els.relayUrl.value.trim() || DEFAULT_PUBLIC_RELAY_URL).replace(/\/+$/, "");
+  }
+
   function updateTokenBadge() {
+    const relay = activeRelayUrl();
     const hasToken = Boolean(els.ghToken.value.trim());
-    els.tokenStateBadge.textContent = hasToken ? "1-Click API Connected" : "Token Optional";
-    els.tokenStateBadge.className = "pill " + (hasToken ? "pill-ok" : "pill-neutral");
+    if (relay) {
+      els.tokenStateBadge.textContent = "Public Zero-Login Relay ✓";
+      els.tokenStateBadge.className = "pill pill-ok";
+    } else if (hasToken) {
+      els.tokenStateBadge.textContent = "1-Click API Connected";
+      els.tokenStateBadge.className = "pill pill-ok";
+    } else {
+      els.tokenStateBadge.textContent = "Setup Relay or Token";
+      els.tokenStateBadge.className = "pill pill-neutral";
+    }
   }
 
   function updateRepoUrls() {
@@ -428,6 +449,80 @@
 
   els.sitePreset.addEventListener("change", updateIssueLink);
 
+  async function submitViaPublicRelay(entry) {
+    const relay = activeRelayUrl();
+    if (!relay) return false;
+
+    els.buildBadge.textContent = "Submitting...";
+    try {
+      const resp = await fetch(`${relay}/api/add-site`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          site_url: entry.baseUrl,
+          site_type: entry.type,
+          site_name: entry.name,
+          preset: entry.preset,
+          lang: entry.lang,
+          nsfw: entry.nsfw,
+          popularPath: entry.popularPath,
+          latestPath: entry.latestPath,
+          searchPath: entry.searchPath,
+          itemSelector: entry.itemSelector,
+          listSelector: entry.type === "anime" ? entry.episodeSelector : entry.chapterSelector,
+          mediaSelector: entry.type === "anime" ? entry.videoSelector : entry.pageSelector,
+        }),
+      });
+      const data = await resp.json();
+      if (!resp.ok || !data.ok) {
+        throw new Error(data.error || `Relay error ${resp.status}`);
+      }
+      els.buildBadge.textContent = "Building APKs...";
+      showStatus(
+        data.message || "Website queued! Compiling signed Aniyomi .apk and updating index.min.json for everyone (~1-2 min).",
+        "success"
+      );
+      pollRelayBuildStatus(relay);
+      return true;
+    } catch (err) {
+      els.buildBadge.textContent = "Error";
+      showStatus("Public Relay error: " + err.message, "error");
+      return false;
+    }
+  }
+
+  async function pollRelayBuildStatus(relay) {
+    for (let i = 0; i < 24; i++) {
+      await new Promise((r) => setTimeout(r, 8000));
+      try {
+        const r = await fetch(`${relay}/api/status`, { cache: "no-store" });
+        if (!r.ok) break;
+        const data = await r.json();
+        const run = data.run;
+        if (!run) continue;
+        if (run.status === "completed") {
+          if (run.conclusion === "success") {
+            els.buildBadge.textContent = "Published ✓";
+            els.buildBadge.className = "pill pill-ok";
+            showStatus(
+              "Published for everyone! Pull-to-refresh Extensions inside Aniyomi to install or update the new website.",
+              "success"
+            );
+            loadSites();
+          } else {
+            els.buildBadge.textContent = "Build " + run.conclusion;
+            showStatus("Build finished with status: " + run.conclusion, "error");
+          }
+          break;
+        } else {
+          els.buildBadge.textContent = `Building (${run.status})...`;
+        }
+      } catch (_) {
+        break;
+      }
+    }
+  }
+
   els.form.addEventListener("submit", async (e) => {
     e.preventDefault();
     const entry = buildSiteObjectFromForm();
@@ -436,7 +531,11 @@
       return;
     }
     upsertSiteInState(entry);
-    await pushSitesToGitHub(`Add/update ${entry.type} site: ${entry.name}`);
+    if (activeRelayUrl()) {
+      await submitViaPublicRelay(entry);
+    } else {
+      await pushSitesToGitHub(`Add/update ${entry.type} site: ${entry.name}`);
+    }
     els.form.reset();
     els.siteName.dataset.manual = "";
     populatePresets();
@@ -472,11 +571,12 @@
   els.saveGhConfigBtn.addEventListener("click", () => {
     localStorage.setItem("aniyomi_gh_owner", els.ghOwner.value.trim() || "BCAMLOARD");
     localStorage.setItem("aniyomi_gh_repo", els.ghRepo.value.trim() || "aniyomi-repo");
+    localStorage.setItem("aniyomi_relay_url", els.relayUrl.value.trim().replace(/\/+$/, ""));
     localStorage.setItem("aniyomi_gh_token", els.ghToken.value.trim());
     updateTokenBadge();
     updateRepoUrls();
     loadSites();
-    showStatus("Saved GitHub connection settings locally in this browser.", "success");
+    showStatus("Saved connection settings locally in this browser.", "success");
   });
 
   els.sitesList.addEventListener("click", async (e) => {

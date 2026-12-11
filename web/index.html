@@ -174,7 +174,11 @@
             <input id="ghRepo" type="text" value="aniyomi-repo" />
           </div>
           <div class="field full">
-            <label for="ghToken">GitHub Personal Access Token (stored locally in browser)</label>
+            <label for="relayUrl">Public Relay Endpoint (Cloudflare Worker / Oracle VM HTTPS URL — zero login for all visitors)</label>
+            <input id="relayUrl" type="url" placeholder="https://aniyomi-repo-relay.your-subdomain.workers.dev" />
+          </div>
+          <div class="field full">
+            <label for="ghToken">Or Admin GitHub Personal Access Token (optional fallback, stored locally)</label>
             <div class="url-row">
               <input id="ghToken" type="password" placeholder="github_pat_..." />
               <button type="button" class="btn btn-secondary" id="saveGhConfigBtn">Save Settings</button>

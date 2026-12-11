@@ -4,6 +4,9 @@ on:
   push:
     branches:
       - main
+  repository_dispatch:
+    types:
+      - add-site
   workflow_dispatch:
     inputs:
       site_url:
@@ -80,7 +83,7 @@ jobs:
           distribution: "temurin"
           java-version: "17"
 
-      - name: Process new website from workflow_dispatch or Issue form
+      - name: Process new website from public relay, workflow_dispatch, or Issue form
         env:
           EVENT_NAME: ${{ github.event_name }}
           INPUT_URL: ${{ inputs.site_url }}
@@ -88,21 +91,47 @@ jobs:
           INPUT_NAME: ${{ inputs.site_name }}
           INPUT_PRESET: ${{ inputs.preset }}
           ISSUE_BODY: ${{ github.event.issue.body }}
+          DISPATCH_PAYLOAD: ${{ toJson(github.event.client_payload) }}
         run: |
           python3 - <<'PY'
-          import os, re, subprocess
+          import json, os, re, subprocess
+          from urllib.parse import urlparse
 
           event = os.environ.get("EVENT_NAME", "")
           url = ""
           stype = "anime"
           sname = ""
           preset = "auto"
+          lang = "en"
+          nsfw = "0"
+          popular_path = ""
+          latest_path = ""
+          search_path = ""
+          item_sel = ""
+          list_sel = ""
+          media_sel = ""
 
-          if event == "workflow_dispatch":
+          ALLOWED_PRESETS = {"auto", "madara", "mangathemesia", "wordpress_video", "rss_video", "rss_images", "directory", "custom"}
+
+          if event == "repository_dispatch":
+              payload = json.loads(os.environ.get("DISPATCH_PAYLOAD") or "{}")
+              url = str(payload.get("site_url", "")).strip()
+              stype = str(payload.get("site_type", "anime")).strip().lower()
+              sname = str(payload.get("site_name", "")).strip()[:60]
+              preset = str(payload.get("preset", "auto")).strip().lower()
+              lang = re.sub(r"[^a-z]", "", str(payload.get("lang", "en")).strip().lower())[:5] or "en"
+              nsfw = "1" if str(payload.get("nsfw", "0")) == "1" else "0"
+              popular_path = str(payload.get("popularPath", "")).strip()[:200]
+              latest_path = str(payload.get("latestPath", "")).strip()[:200]
+              search_path = str(payload.get("searchPath", "")).strip()[:200]
+              item_sel = str(payload.get("itemSelector", "")).strip()[:200]
+              list_sel = str(payload.get("listSelector", "")).strip()[:200]
+              media_sel = str(payload.get("mediaSelector", "")).strip()[:200]
+          elif event == "workflow_dispatch":
               url = os.environ.get("INPUT_URL", "").strip()
-              stype = os.environ.get("INPUT_TYPE", "anime").strip() or "anime"
-              sname = os.environ.get("INPUT_NAME", "").strip()
-              preset = os.environ.get("INPUT_PRESET", "auto").strip() or "auto"
+              stype = os.environ.get("INPUT_TYPE", "anime").strip().lower() or "anime"
+              sname = os.environ.get("INPUT_NAME", "").strip()[:60]
+              preset = os.environ.get("INPUT_PRESET", "auto").strip().lower() or "auto"
           elif event == "issues":
               body = os.environ.get("ISSUE_BODY", "") or ""
               sections = re.split(r"^###\s+", body, flags=re.MULTILINE)
@@ -120,17 +149,36 @@ jobs:
                   elif "media type" in k and v in ("anime", "manga"):
                       stype = v
                   elif "display name" in k:
-                      sname = v
+                      sname = v[:60]
                   elif "preset" in k and v:
-                      preset = v
+                      preset = v.lower()
 
           if url:
+              if not url.startswith(("http://", "https://")):
+                  url = "https://" + url
+              parsed = urlparse(url)
+              host = (parsed.hostname or "").lower()
+              if not host or host in ("localhost", "127.0.0.1", "0.0.0.0") or host.startswith(("10.", "192.168.", "169.254.")):
+                  raise SystemExit(f"Rejected invalid or private host: {host}")
+              if stype not in ("anime", "manga"):
+                  stype = "anime"
+              if preset not in ALLOWED_PRESETS:
+                  preset = "auto"
+
               cmd = [
                   "python3", "scripts/add_site_cli.py",
                   "--url", url,
                   "--type", stype,
                   "--name", sname,
+                  "--lang", lang,
                   "--preset", preset,
+                  "--nsfw", nsfw,
+                  "--popular-path", popular_path,
+                  "--latest-path", latest_path,
+                  "--search-path", search_path,
+                  "--item-selector", item_sel,
+                  "--episode-or-chapter-selector", list_sel,
+                  "--media-selector", media_sel,
               ]
               subprocess.run(cmd, check=True)
           PY

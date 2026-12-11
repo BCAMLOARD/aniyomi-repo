@@ -1,0 +1,8 @@
+name = "aniyomi-repo-relay"
+main = "cloudflare-worker.js"
+compatibility_date = "2025-01-01"
+
+[vars]
+GH_OWNER = "BCAMLOARD"
+GH_REPO = "aniyomi-repo"
+ALLOWED_ORIGIN = "https://bcamloard.github.io"
