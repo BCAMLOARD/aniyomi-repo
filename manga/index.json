@@ -1,0 +1,19 @@
+[
+  {
+    "name": "Tachiyomi: Custom Manhwa & Manga Website",
+    "pkg": "eu.kanade.tachiyomi.extension.en.custommangahub",
+    "apk": "tachiyomi-en.custommangahub-v1.4.1.apk",
+    "lang": "en",
+    "code": 1,
+    "version": "1.4.1",
+    "nsfw": 0,
+    "sources": [
+      {
+        "id": 8488348219111087225,
+        "lang": "en",
+        "name": "Custom Manhwa & Manga Website",
+        "baseUrl": "https://xkcd.com"
+      }
+    ]
+  }
+]

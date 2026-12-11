@@ -1,0 +1,12 @@
+{
+  "owner": "BCAMLOARD",
+  "repo": "aniyomi-repo",
+  "website": "https://bcamloard.github.io/aniyomi-repo",
+  "animeRepoUrl": "https://bcamloard.github.io/aniyomi-repo/anime/index.min.json",
+  "mangaRepoUrl": "https://bcamloard.github.io/aniyomi-repo/manga/index.min.json",
+  "signingKeyFingerprint": "102dd8dea39148d61fc495f430146eff357fabcad136316b4c69c2f613dbc37e",
+  "counts": {
+    "anime": 1,
+    "manga": 1
+  }
+}
